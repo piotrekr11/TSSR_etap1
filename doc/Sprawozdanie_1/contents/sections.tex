@@ -7,8 +7,10 @@
 % =========================================================================
 
 Celem projektu jest symulator systemu MIMO-OFDM zgodny z opisem
-zadania~\cite{zadanie}. W pierwszym etapie zaimplementowano nadajnik
-w wersji SISO. Symulator został podzielony na bloki funkcjonalne
+zadania~\cite{zadanie}. Wymaganiem pierwszego etapu jest nadajnik
+w wersji SISO; zespół zaimplementował jednak cały tor transmisyjny SISO:
+nadajnik, kanał (z użyciem dostarczonych funkcji) i odbiornik, który
+odtwarza przesłaną treść. Symulator został podzielony na bloki funkcjonalne
 odpowiadające schematowi blokowemu systemu. Każdy blok jest zaimplementowany jako osobna funkcja
 w osobnym pliku, a za każdą funkcję odpowiada jedna osoba (jej nazwisko
 znajduje się w nagłówku pliku). Podział odpowiedzialności przedstawia
@@ -23,16 +25,24 @@ tabela~\ref{tab:podzial}.
 \textbf{Osoba} & \textbf{Zakres odpowiedzialności} \\
 \midrule
 Adam Szajgin &
-Przygotowanie przesyłanej treści i jej konwersja do strumienia bitów
-(\texttt{get\_payload\_tx}, \texttt{get\_data}, \texttt{data\_to\_bits},
-\texttt{form\_payload}), scrambler (\texttt{scramble\_payload}),
-konfiguracja kanału transmisyjnego, synchronizacja w odbiorniku
-(wykrywanie początku ramki, estymacja i kompensacja przesunięcia
-częstotliwości), odtworzenie treści w odbiorniku (descrambler, konwersja
-bitów do obrazu). \\
+\textbf{Nadajnik:} przygotowanie przesyłanej treści i jej konwersja do
+strumienia bitów (\texttt{get\_payload\_tx}, \texttt{get\_data},
+\texttt{data\_to\_bits}, \texttt{form\_payload}), scrambler
+(\texttt{scramble\_payload}). \newline
+\textbf{Kanał:} parametry kanału i wywołanie funkcji kanału
+w \texttt{main.m}. \newline
+\textbf{Odbiornik:} wykrywanie początku ramki
+(\texttt{detect\_frame\_start},
+\texttt{ofdm\_moving\_segment\_correlation}), estymacja i kompensacja
+przesunięcia częstotliwości (\texttt{estimate\_frequency\_offset},
+\texttt{compensate\_frequency\_offset}), odtworzenie treści
+(\texttt{get\_payload\_rx}, \texttt{descramble\_payload},
+\texttt{extract\_payload\_data}, \texttt{bits\_to\_data},
+\texttt{display\_payload}), porównanie bitów nadanych i odebranych
+(\texttt{validate\_payload}). \\
 \midrule
 Kamil Niechaj &
-Nadajnik OFDM: dopełnienie strumienia bitów (\texttt{pad\_payload}),
+\textbf{Nadajnik OFDM:} dopełnienie strumienia bitów (\texttt{pad\_payload}),
 podział na grupy bitów i modulator QPSK (\texttt{split\_payload},
 \texttt{qam\_modulate}), piloty i siatka czas--częstotliwość
 (\texttt{generate\_pilots}, \texttt{map\_resource\_grid}), podnośne zerowe
@@ -41,17 +51,19 @@ podział na grupy bitów i modulator QPSK (\texttt{split\_payload},
 odstęp ochronny (\texttt{add\_guard\_interval}), preambuła
 synchronizacyjna (\texttt{generate\_preamble}), budowa ramki
 (\texttt{build\_frame}), funkcje pomocnicze (\texttt{generate\_prbs},
-\texttt{spectrum\_shift}). \\
+\texttt{spectrum\_shift}), skrypt testowy nadajnika
+(\texttt{test\_tx.m}). \\
 \midrule
 Piotr Rząca &
-Odbiornik OFDM: wycięcie symboli OFDM z ramki wraz z dokładną
+\textbf{Odbiornik OFDM:} wycięcie symboli OFDM z ramki wraz z dokładną
 synchronizacją czasową (\texttt{extract\_ofdm\_symbols}), usunięcie
 odstępu ochronnego (\texttt{remove\_guard\_interval}), demodulator OFDM
 (\texttt{ofdm\_demodulate}), wybór podnośnych aktywnych
 (\texttt{extract\_subcarriers}), estymacja i interpolacja charakterystyki
 kanału (\texttt{estimate\_channel}, \texttt{interpolate\_channel}),
 korektor (\texttt{equalize\_symbols}), demodulator QPSK
-(\texttt{qam\_demodulate}). \\
+(\texttt{qam\_demodulate}), skrypt testowy całego toru
+(\texttt{test\_rx.m}). \\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -135,8 +147,8 @@ Konwersja przebiega w następujących krokach (funkcja
 
 Odbiornik wykonuje operacje odwrotne: descrambling z tym samym stanem
 początkowym rejestru, odczyt 16 bitów metadanych ($M$ i $N$), zamianę
-kolejnych grup 8 bitów na znaki i wyświetlenie obrazu w konsoli.
-Bajty dopełnienia (\texttt{char(0)}) znajdują się na końcu strumienia
+kolejnych grup 8 bitów na znaki i wyświetlenie obrazu w konsoli
+(szczegóły w punkcie~\ref{sec:opis_blokow_rx}). Bajty dopełnienia (\texttt{char(0)}) znajdują się na końcu strumienia
 i mogą zostać usunięte, ponieważ znak o kodzie 0 nie występuje
 w obrazach ASCII-art.
 
@@ -482,7 +494,255 @@ wyjściowego nadajnika}
 \end{figure}
 
 % =========================================================================
-\section{Implementacja nadajnika OFDM w środowisku MATLAB}
+\section{Kanał transmisyjny}
+\label{sec:kanal}
+% =========================================================================
+
+Sygnał wyjściowy nadajnika jest przetwarzany przez dostarczone funkcje
+kanału, wywoływane w skrypcie \texttt{main.m} w następującej kolejności:
+\begin{enumerate}
+  \item \texttt{ofdm\_wbchannel} -- stacjonarny kanał dwudrogowy:
+    \[
+      y[n] = a_1\, x[n - d_1] + a_2\, x[n - d_2],
+    \]
+    gdzie $d_1$, $d_2$ to opóźnienia dróg w próbkach, a $a_1$, $a_2$
+    ich zespolone amplitudy. Zgodnie z wymaganiami opóźnienie pierwszej
+    drogi jest niezerowe. Przed ramką powstaje w ten sposób odcinek
+    o długości $d_1$ próbek, który po dodaniu szumu zawiera sam szum.
+  \item \texttt{ofdm\_addnoise} -- addytywny biały szum gaussowski
+    o zadanym stosunku sygnału do szumu (SNR, liczony względem mocy
+    całego sygnału, w pełnym paśmie $f_s$),
+  \item \texttt{ofdm\_addfreqshift} -- stałe w czasie przesunięcie
+    częstotliwości $\Delta f_{off}$:
+    $y[n] \leftarrow y[n]\, e^{\,j 2\pi \Delta f_{off}\, n T_s}$.
+\end{enumerate}
+Domyślne parametry kanału zestawiono w tabeli~\ref{tab:kanal}.
+
+\begin{table}[H]
+\centering
+\caption{Domyślne parametry kanału (plik \texttt{configuration.m})}
+\label{tab:kanal}
+\begin{tabular}{@{}lr@{}}
+\toprule
+\textbf{Parametr} & \textbf{Wartość} \\
+\midrule
+Opóźnienie pierwszej drogi $d_1$ & 100 $\mu$s ($\approx 819$ próbek) \\
+Opóźnienie drugiej drogi $d_2$ & 110 $\mu$s ($\approx 901$ próbek) \\
+Amplituda pierwszej drogi $a_1$ & $1{,}0 \cdot e^{\,j\pi/7}$ \\
+Amplituda drugiej drogi $a_2$ & $0{,}3 \cdot e^{\,j\pi/42}$ \\
+Przesunięcie częstotliwości $\Delta f_{off}$ & 200 Hz ($< \Delta f/2 = 250$ Hz) \\
+SNR & 30 dB \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Rozrzut opóźnień kanału ($d_2 - d_1 = 10\ \mu$s) jest dużo mniejszy
+niż odstęp ochronny $T_g = 250\ \mu$s.
+
+% =========================================================================
+\section{Schemat blokowy odbiornika OFDM}
+\label{sec:schemat_rx}
+% =========================================================================
+
+\subsection{Schemat blokowy}
+
+Schemat blokowy odbiornika OFDM w wersji SISO przedstawia
+rysunek~\ref{fig:schemat_rx}. Podobnie jak w nadajniku, każdy blok
+schematu odpowiada jednej funkcji w programie. Odbiornik zna te same
+parametry systemu co nadajnik (struktura \texttt{config}), preambułę
+oraz wartości i położenie pilotów.
+
+\begin{figure}[H]
+\centering
+\placeholder{9cm}{Miejsce na schemat blokowy odbiornika OFDM (SISO)}
+\caption{Schemat blokowy odbiornika OFDM w wersji SISO}
+\label{fig:schemat_rx}
+\end{figure}
+
+\subsection{Opis bloków odbiornika}
+\label{sec:opis_blokow_rx}
+
+Bloki opisano w kolejności przetwarzania sygnału. Przez $r[n]$
+oznaczono odebrany sygnał, $L = 16384$ to długość części użytecznej
+symbolu (i bloku $A$ preambuły) w próbkach, a $T_s$ to okres
+próbkowania.
+
+\paragraph{1. Wykrycie początku ramki} (\texttt{detect\_frame\_start},
+\texttt{ofdm\_moving\_segment\_correlation}). Wykrywanie przebiega
+w dwóch etapach.
+\begin{itemize}
+  \item \emph{Etap zgrubny.} Liczona jest korelacja ruchomych
+    segmentów odległych o $L$ próbek:
+    \[
+      P(d) = \sum_{n=0}^{L-1} r^*[d+n]\; r[d+n+L].
+    \]
+    Dzięki dwóm identycznym blokom $A$ w preambule moduł $|P(d)|$ ma
+    maksimum (plateau) w obszarze preambuły. Z argumentu $P(d)$
+    w punkcie maksimum wyznaczana jest zgrubna estymata przesunięcia
+    częstotliwości.
+  \item \emph{Etap dokładny.} Sygnał jest obracany w fazie o zgrubną
+    estymatę przesunięcia częstotliwości, a następnie korelowany ze
+    znaną preambułą $p[n]$ (korelacja wzajemna liczona przez FFT):
+    \[
+      C(d) = \sum_{n} r'[d+n]\; p^*[n], \qquad
+      \hat{d}_0 = \arg\max_d |C(d)|.
+    \]
+    Ostry szczyt $|C(d)|$ wskazuje próbkę, od której zaczyna się
+    preambuła (\texttt{frame\_start}); $\hat{d}_0 - 1$ to opóźnienie
+    kanału w próbkach.
+\end{itemize}
+
+\paragraph{2. Estymacja przesunięcia częstotliwości}
+(\texttt{estimate\_frequency\_offset}). Przesunięcie częstotliwości
+obraca fazę drugiego bloku $A$ względem pierwszego o
+$2\pi \Delta f_{off} L T_s$, więc:
+\[
+  \widehat{\Delta f}_{off} = \frac{\arg P(\hat{d}_0)}{2\pi L T_s}.
+\]
+Estymata jest jednoznaczna dla
+$|\Delta f_{off}| < \frac{1}{2 L T_s} = \frac{\Delta f}{2} = 250$ Hz,
+czyli w zakresie wymaganym w projekcie.
+
+\paragraph{3. Kompensacja przesunięcia częstotliwości}
+(\texttt{compensate\_frequency\_offset}). Cały odebrany sygnał jest
+mnożony przez zespoloną sinusoidę o przeciwnej częstotliwości:
+\[
+  r_c[n] = r[n]\, e^{-j 2\pi \widehat{\Delta f}_{off}\, n T_s}.
+\]
+
+\paragraph{4. Wycięcie symboli OFDM} (\texttt{extract\_ofdm\_symbols}).
+Najpierw wyznaczane jest dokładne położenie okna FFT. Blok $L$ próbek
+odebranej preambuły (od \texttt{frame\_start}) jest korelowany kołowo
+ze znanym blokiem $A$:
+\[
+  h[\tau] = \frac{1}{E_A}\,
+  \mathrm{IFFT}\!\left\{ \mathrm{FFT}\{r_c\} \cdot
+  \mathrm{FFT}\{A\}^* \right\}[\tau],
+  \qquad E_A = \sum_n |A[n]|^2 .
+\]
+Ponieważ preambuła jest okresowa, wynik jest odpowiedzią impulsową
+kanału: każdej drodze odpowiada szczyt w $|h[\tau]|$. Za pierwszą drogę
+uznawane jest najwcześniejsze opóźnienie, dla którego
+$|h[\tau]| \ge 0{,}3 \max |h|$. Na tej podstawie wyznaczany jest
+początek pierwszego bloku $A$, $n_A$, a część użyteczna $k$-tego
+symbolu z danymi zaczyna się w próbce
+\[
+  n_k = n_A + 2L + T_g + (k-1)(L + T_g) - n_b ,
+\]
+gdzie $T_g = 2048$ próbek, a $n_b = 256$ próbek to zapas (okno jest
+przesunięte do wnętrza odstępu ochronnego, co chroni przed
+interferencją międzysymbolową przy niewielkim błędzie synchronizacji).
+Przesunięcie okna o $n_b$ próbek powoduje jedynie liniowy obrót fazy
+w dziedzinie częstotliwości, który jest usuwany razem z charakterystyką
+kanału. Wycinane są wszystkie pełne symbole OFDM (wraz z odstępem
+ochronnym), które mieszczą się w odebranym sygnale; wynikiem jest
+macierz $18432 \times N_s$.
+
+\paragraph{5. Usunięcie odstępu ochronnego}
+(\texttt{remove\_guard\_interval}). Z każdej kolumny usuwane są
+pierwsze 2048 próbek, a pozostaje $L = 16384$ próbek części
+użytecznej.
+
+\paragraph{6. Demodulator OFDM} (\texttt{ofdm\_demodulate}). Dla każdego
+symbolu liczona jest FFT, a połówki widma są zamieniane miejscami
+(\texttt{spectrum\_shift}), tak aby pierwszy wiersz odpowiadał
+najniższej częstotliwości -- jak przed IFFT w nadajniku:
+\[
+  Y[k] = \sum_{n=0}^{L-1} y[n]\, e^{-j 2\pi k n / L}.
+\]
+Ponieważ IFFT w nadajniku zawiera czynnik $1/L$, FFT odtwarza wartości
+podnośnych bez dodatkowej normalizacji.
+
+\paragraph{7. Wybór podnośnych aktywnych} (\texttt{extract\_subcarriers}).
+Z widma o 16384 prążkach usuwane są prążki z nadpróbkowania
+($2 \times 6144$) i podnośne zerowe ($400 + 399$). Pozostaje odebrana
+siatka czas--częstotliwość $Y$ o wymiarach $3297 \times N_s$, w tym
+samym układzie co w nadajniku.
+
+\paragraph{8. Estymacja kanału} (\texttt{estimate\_channel}). Na
+podnośnych pilotowych wyznaczana jest estymata metodą najmniejszych
+kwadratów (LS), osobno w każdym symbolu OFDM:
+\[
+  \hat{H}(k_p, m) = \frac{Y(k_p, m)}{P(k_p)},
+\]
+gdzie $P(k_p) = \pm 4/3$ to znana wartość pilota, a $m$ numer symbolu.
+Estymacja w każdym symbolu osobno pozwala śledzić także pozostałość
+przesunięcia częstotliwości (obrót fazy między symbolami).
+
+\paragraph{9. Interpolacja charakterystyki kanału}
+(\texttt{interpolate\_channel}). Charakterystyka kanału na podnośnych
+danych jest wyznaczana przez interpolację liniową między sąsiednimi
+pilotami. Opóźnienie kanału i przesunięcie okna FFT powodują liniowy
+obrót fazy $\hat{H}$ wzdłuż częstotliwości, który przy rozstawie
+pilotów 8 podnośnych pogarszałby interpolację liniową. Dlatego przed
+interpolacją usuwane jest średnie nachylenie fazy:
+\[
+  \varphi = \frac{1}{8}\, \arg \sum_{p} \hat{H}(k_{p+1})\, \hat{H}^*(k_p),
+  \qquad
+  \tilde{H}(k_p) = \hat{H}(k_p)\, e^{-j \varphi k_p},
+\]
+a po interpolacji jest ono przywracane. Dla podnośnej $k$ leżącej
+między pilotami $k_p$ i $k_{p+1} = k_p + 8$:
+\[
+  \tilde{H}(k) = (1 - w)\,\tilde{H}(k_p) + w\,\tilde{H}(k_{p+1}),
+  \qquad w = \frac{k - k_p}{8},
+  \qquad \hat{H}(k) = \tilde{H}(k)\, e^{\,j \varphi k}.
+\]
+Piloty leżą na pierwszej i ostatniej podnośnej aktywnej, więc
+ekstrapolacja nie jest potrzebna.
+
+\paragraph{10. Korektor} (\texttt{equalize\_symbols}). Zastosowano
+korektor typu \emph{zero-forcing}: wartości na podnośnych danych są
+dzielone przez estymatę kanału,
+\[
+  \hat{X}(k, m) = \frac{Y(k, m)}{\hat{H}(k, m)},
+\]
+a symbole danych są odczytywane z siatki w tej samej kolejności,
+w jakiej zostały w niej umieszczone w nadajniku (symbol po symbolu,
+rosnąco w częstotliwości).
+
+\paragraph{11. Demodulator QPSK} (\texttt{qam\_demodulate}). Decyzja
+twarda według minimalnej odległości euklidesowej od punktów
+konstelacji $s_i$:
+\[
+  \hat{i} = \arg\min_{i} |\hat{X} - s_i|^2 ,
+\]
+a numer punktu $\hat{i}$ jest zamieniany z powrotem na parę bitów
+$[b_1\, b_0]$ (tabela~\ref{tab:qpsk}). Bity kolejnych symboli tworzą
+odebrany strumień bitów.
+
+\paragraph{12. Odtworzenie treści} (\texttt{get\_payload\_rx}).
+Funkcja wywołuje kolejno:
+\begin{itemize}
+  \item \texttt{descramble\_payload} -- descrambler z tym samym
+    rejestrem LFSR ($x^7 + x^4 + 1$) i stanem początkowym co
+    w nadajniku,
+  \item \texttt{extract\_payload\_data} -- odczyt rozmiarów obrazu
+    $M$ i $N$ z pierwszych 16 bitów i oddzielenie bitów obrazu,
+  \item \texttt{bits\_to\_data} -- zamiana kolejnych grup 8 bitów na
+    znaki,
+  \item \texttt{display\_payload} -- wyświetlenie odtworzonego obrazu
+    w konsoli.
+\end{itemize}
+
+\paragraph{13. Weryfikacja} (\texttt{validate\_payload}). Na końcu
+symulacji strumień bitów odebranych jest porównywany z nadanym, a wynik
+porównania jest wypisywany w konsoli.
+
+Konstelację odebranych symboli po korekcji oraz estymatę
+charakterystyki kanału przedstawia rysunek~\ref{fig:rx_wyniki}.
+
+\begin{figure}[H]
+\centering
+\placeholder{6cm}{Miejsce na wykres: konstelacja symboli po korektorze
+oraz moduł estymaty kanału (piloty i interpolacja)}
+\caption{Konstelacja odebranych symboli QPSK po korekcji i estymata
+charakterystyki kanału}
+\label{fig:rx_wyniki}
+\end{figure}
+
+% =========================================================================
+\section{Implementacja symulatora w środowisku MATLAB}
 \label{sec:implementacja}
 % =========================================================================
 
@@ -492,7 +752,7 @@ Kod źródłowy znajduje się w katalogu \texttt{src}:
 \begin{itemize}
   \item \texttt{main.m} -- skrypt główny: wczytuje konfigurację,
     dodaje ścieżki do bibliotek i wywołuje kolejne bloki nadajnika,
-    kanału i odbiornika,
+    kanału i odbiornika, a na końcu porównuje bity nadane i odebrane,
   \item \texttt{configuration.m} -- wszystkie parametry symulacji
     w strukturze \texttt{config}, podzielone na sekcje (parametry
     OFDM, treść, nadajnik, preambuła, kanał, odbiornik),
@@ -503,27 +763,30 @@ Kod źródłowy znajduje się w katalogu \texttt{src}:
     \texttt{ofdm\_addfreqshift}),
   \item \texttt{utils} -- funkcje pomocnicze wspólne dla nadajnika
     i odbiornika (generator PRBS, generator pilotów, zamiana
-    połówek widma, konwersja bajtów na bity),
-  \item \texttt{others} -- skrypty testowe (np. \texttt{test\_tx.m},
-    sprawdzający nadajnik w pętli zwrotnej bez kanału).
+    połówek widma, konwersje bajtów i bitów),
+  \item \texttt{others} -- skrypty testowe: \texttt{test\_tx.m}
+    (nadajnik w pętli zwrotnej bez kanału) i \texttt{test\_rx.m}
+    (cały tor transmisyjny w kilku scenariuszach kanału).
 \end{itemize}
 
 Bloki przekazują sobie dane w ustalonym formacie: strumienie bitów
-i symboli to wektory wierszowe, a symbole OFDM są przechowywane
-w kolumnach macierzy (jedna kolumna -- jeden symbol). Wszystkie
-parametry są przekazywane przez strukturę \texttt{config}.
+i symboli to wektory wierszowe, sygnał w dziedzinie czasu to wektor
+kolumnowy, a symbole OFDM są przechowywane w kolumnach macierzy
+(jedna kolumna -- jeden symbol). Bloki odbiornika są lustrzanym
+odbiciem bloków nadajnika i zwracają dane w tym samym układzie, co
+ułatwia ich porównywanie. Wszystkie parametry są przekazywane przez
+strukturę \texttt{config}.
 
-Każda funkcja zawiera nagłówek z nazwą funkcji, autorem, datami
-utworzenia i modyfikacji, opisem działania oraz opisem wejść
-i wyjść. Funkcje sprawdzają poprawność danych wejściowych (liczbę
-argumentów, wymiary, zakres wartości) i wyjściowych oraz wypisują
-komunikaty o rozpoczęciu i zakończeniu działania i o istotnych
-operacjach.
+Każda funkcja zawiera nagłówek z nazwą funkcji, autorem, opisem
+działania oraz opisem wejść i wyjść. Funkcje sprawdzają poprawność
+danych wejściowych i wyjściowych oraz wypisują komunikaty
+o rozpoczęciu i zakończeniu działania i o istotnych operacjach.
 
 \subsection{Opis zaimplementowanych funkcji}
 
-Funkcje nadajnika zestawiono w tabeli~\ref{tab:funkcje}
-($N_s$ -- liczba symboli OFDM z danymi).
+Funkcje nadajnika zestawiono w tabeli~\ref{tab:funkcje}, a funkcje
+odbiornika w tabeli~\ref{tab:funkcje_rx} ($N_s$ -- liczba symboli OFDM
+z danymi).
 
 {\small
 \begin{longtable}{@{}p{3.9cm} p{1.1cm} p{4.6cm} p{5.6cm}@{}}
@@ -603,71 +866,153 @@ Zamiana bajtów na bity (od MSB). \\
 \end{longtable}
 }
 
+{\small
+\begin{longtable}{@{}p{3.9cm} p{1.1cm} p{4.6cm} p{5.6cm}@{}}
+\caption{Funkcje odbiornika}\label{tab:funkcje_rx}\\
+\toprule
+\textbf{Funkcja} & \textbf{Autor} & \textbf{Wejście / wyjście} &
+\textbf{Opis} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Funkcja} & \textbf{Autor} & \textbf{Wejście / wyjście} &
+\textbf{Opis} \\
+\midrule
+\endhead
+\texttt{detect\_frame\_} \texttt{start} & Adam &
+we: \texttt{config}, sygnał, preambuła; wy: \texttt{frame\_start},
+wartości korelacji $P(d)$ &
+Wykrywa początek preambuły (korelacja ruchomych segmentów, potem
+korelacja ze znaną preambułą). \\
+\texttt{ofdm\_moving\_} \texttt{segment\_} \texttt{correlation} & Adam &
+we: sygnał, długość segmentu, odstęp segmentów; wy: $P(d)$ &
+Korelacja ruchomych segmentów sygnału. \\
+\texttt{estimate\_} \texttt{frequency\_offset} & Adam &
+we: \texttt{config}, $P(d)$, \texttt{frame\_start}; wy: przesunięcie
+częstotliwości [Hz] &
+Estymata przesunięcia częstotliwości z fazy $P(d)$. \\
+\texttt{compensate\_} \texttt{frequency\_offset} & Adam &
+we: \texttt{config}, sygnał, przesunięcie [Hz]; wy: sygnał &
+Kompensacja przesunięcia częstotliwości. \\
+\texttt{extract\_ofdm\_} \texttt{symbols} & Piotr, Adam &
+we: \texttt{config}, sygnał, \texttt{frame\_start}, preambuła;
+wy: macierz $18432 \times N_s$ &
+Dokładna synchronizacja czasowa (odpowiedź impulsowa kanału
+z preambuły) i wycięcie symboli OFDM. \\
+\texttt{remove\_guard\_} \texttt{interval} & Piotr &
+we: \texttt{config}, $18432 \times N_s$; wy: $16384 \times N_s$ &
+Usuwa odstęp ochronny. \\
+\texttt{ofdm\_} \texttt{demodulate} & Piotr &
+we: \texttt{config}, $16384 \times N_s$; wy: widmo $16384 \times N_s$ &
+FFT każdej kolumny i zamiana połówek widma. \\
+\texttt{extract\_} \texttt{subcarriers} & Piotr &
+we: \texttt{config}, widmo; wy: siatka $3297 \times N_s$ &
+Usuwa prążki z nadpróbkowania i podnośne zerowe. \\
+\texttt{estimate\_} \texttt{channel} & Piotr &
+we: \texttt{config}, siatka, piloty; wy: $413 \times N_s$ &
+Estymata LS kanału na pilotach. \\
+\texttt{interpolate\_} \texttt{channel} & Piotr &
+we: \texttt{config}, estymata na pilotach; wy: $3297 \times N_s$ &
+Interpolacja liniowa z usunięciem średniego nachylenia fazy. \\
+\texttt{equalize\_} \texttt{symbols} & Piotr &
+we: \texttt{config}, siatka, estymata kanału; wy: symbole
+($1 \times 2884\,N_s$) &
+Korektor zero-forcing i odczyt symboli danych z siatki. \\
+\texttt{qam\_} \texttt{demodulate} & Piotr &
+we: \texttt{config}, symbole; wy: bity ($1 \times 5768\,N_s$) &
+Decyzja według minimalnej odległości i zamiana na bity. \\
+\texttt{get\_payload\_rx} & Adam &
+we: \texttt{config}, struktura z bitami; wy: odtworzony obraz,
+\texttt{config} &
+Wywołuje kolejno bloki odtwarzania treści. \\
+\texttt{descramble\_} \texttt{payload} & Adam &
+we: \texttt{config}, bity; wy: bity, stan rejestru &
+Descrambler LFSR $x^7 + x^4 + 1$. \\
+\texttt{extract\_} \texttt{payload\_data} & Adam &
+we: \texttt{config}, bity; wy: struktura z $M$, $N$ i bitami obrazu &
+Odczytuje metadane i oddziela bity obrazu. \\
+\texttt{bits\_to\_data} & Adam &
+we/wy: struktura z bitami obrazu / obrazem &
+Zamienia grupy 8 bitów na znaki. \\
+\texttt{display\_} \texttt{payload} & Adam &
+we: struktura z obrazem &
+Wyświetla obraz w konsoli. \\
+\texttt{validate\_} \texttt{payload} & \textbf{??} &
+we: bity nadane i odebrane &
+Porównuje strumienie bitów i wypisuje wynik. \\
+\texttt{bits\_to\_uint} & \textbf{??} &
+we: bity; wy: liczba &
+Zamiana ciągu bitów (od MSB) na liczbę. \\
+\bottomrule
+\end{longtable}
+}
+
 \subsection{Ograniczenia implementacyjne}
 
 Zgodnie z wymaganiami projektu symulator nie korzysta ze specjalistycznych
-funkcji przetwarzania sygnałów ani komunikacji. W nadajniku
-wykorzystano wyłącznie:
+funkcji przetwarzania sygnałów ani komunikacji. Wykorzystano głównie:
 \begin{itemize}
-  \item \texttt{ifft} -- modulator OFDM,
+  \item \texttt{fft}, \texttt{ifft} -- modulator i demodulator OFDM,
+    korelacja wzajemna i kołowa w odbiorniku,
   \item funkcje konwersji typów: \texttt{uint8}, \texttt{char},
     \texttt{bitget},
   \item funkcje do odczytu i zmiany wymiarów oraz rezerwacji pamięci:
     \texttt{reshape}, \texttt{size}, \texttt{length}, \texttt{numel},
     \texttt{zeros}, \texttt{ones},
   \item działania matematyczne i logiczne: \texttt{xor}, \texttt{mod},
-    \texttt{ceil}, \texttt{sqrt}, operacje macierzowe.
+    \texttt{floor}, \texttt{ceil}, \texttt{sqrt}, \texttt{abs},
+    \texttt{angle}, \texttt{exp}, \texttt{conj}, \texttt{sum},
+    \texttt{min}, \texttt{max}, operacje macierzowe.
 \end{itemize}
 Funkcje spoza tej listy zostały zaimplementowane samodzielnie:
 \begin{itemize}
-  \item modulator QPSK -- indeksowanie tablicy konstelacji zamiast
-    funkcji \texttt{qammod},
+  \item modulator i demodulator QPSK -- indeksowanie tablicy
+    konstelacji i decyzja według minimalnej odległości zamiast
+    funkcji \texttt{qammod}/\texttt{qamdemod},
   \item zamiana połówek widma -- funkcja \texttt{spectrum\_shift}
     zamiast \texttt{fftshift}/\texttt{ifftshift},
-  \item generator sekwencji pseudolosowej i scrambler -- rejestr LFSR
-    zaimplementowany w pętli,
+  \item generator sekwencji pseudolosowej, scrambler i descrambler --
+    rejestr LFSR zaimplementowany w pętli,
+  \item korelacja ruchomych segmentów -- sumowanie iloczynów
+    w pętli (\texttt{ofdm\_moving\_segment\_correlation}), korelacja
+    ze znaną preambułą -- przez iloczyn widm (FFT) zamiast funkcji
+    \texttt{xcorr},
+  \item interpolacja charakterystyki kanału -- wagi liczone
+    bezpośrednio zamiast funkcji \texttt{interp1},
   \item powielanie wektorów -- iloczyn z wektorem jedynek zamiast
     funkcji \texttt{repmat}.
 \end{itemize}
 W funkcji \texttt{get\_data} rozmiar obrazu jest wyznaczany za pomocą
 funkcji obsługi tekstu (\texttt{splitlines}, \texttt{string},
-\texttt{strlength}). Dotyczą one wyłącznie przygotowania treści,
-a nie przetwarzania sygnału.
+\texttt{strlength}), a w funkcji \texttt{detect\_frame\_start} długość
+FFT jest dobierana funkcją \texttt{nextpow2}. Są to funkcje pomocnicze,
+które nie realizują przetwarzania sygnału.
+
+\subsection{Weryfikacja działania}
 
 Nadajnik został sprawdzony skryptem \texttt{others/test\_tx.m}: sygnał
 jest demodulowany w pętli zwrotnej (bez kanału), a odtworzona siatka
 czas--częstotliwość różni się od nadanej o mniej niż $10^{-14}$.
 Wszystkie obrazy z tabeli~\ref{tab:obrazy} są odtwarzane bezbłędnie.
 
+Cały tor transmisyjny uruchamiany skryptem \texttt{main.m}
+z parametrami kanału z tabeli~\ref{tab:kanal} działa poprawnie:
+odbiornik wykrywa opóźnienie kanału (819 próbek, ok. 100~$\mu$s),
+estymuje przesunięcie częstotliwości z dokładnością do ułamka herca
+(200{,}00 Hz), a odebrany strumień bitów jest identyczny z nadanym.
+Wyznaczenie skrajnych warunków poprawnego działania systemu (poziom
+szumu, poziom i opóźnienie drugiej składowej wielodrogowej) jest
+przedmiotem drugiego etapu projektu.
+
 % =========================================================================
 \section{Załączniki}
 \label{sec:zalaczniki}
 % =========================================================================
 
-W załączniku zamieszczono kod źródłowy nadajnika OFDM w wersji SISO.
-
-\subsection{Plik konfiguracyjny}
-\lstinputlisting[title={\texttt{configuration.m}}]{../../src/configuration.m}
-
-\subsection{Funkcje nadajnika}
-\lstinputlisting[title={\texttt{get\_payload\_tx.m}}]{../../src/lib/tx/get_payload_tx.m}
-\lstinputlisting[title={\texttt{get\_data.m}}]{../../src/lib/tx/get_data.m}
-\lstinputlisting[title={\texttt{data\_to\_bits.m}}]{../../src/lib/tx/data_to_bits.m}
-\lstinputlisting[title={\texttt{form\_payload.m}}]{../../src/lib/tx/form_payload.m}
-\lstinputlisting[title={\texttt{pad\_payload.m}}]{../../src/lib/tx/pad_payload.m}
-\lstinputlisting[title={\texttt{scramble\_payload.m}}]{../../src/lib/tx/scramble_payload.m}
-\lstinputlisting[title={\texttt{split\_payload.m}}]{../../src/lib/tx/split_payload.m}
-\lstinputlisting[title={\texttt{qam\_modulate.m}}]{../../src/lib/tx/qam_modulate.m}
-\lstinputlisting[title={\texttt{map\_resource\_grid.m}}]{../../src/lib/tx/map_resource_grid.m}
-\lstinputlisting[title={\texttt{insert\_null\_subcarriers.m}}]{../../src/lib/tx/insert_null_subcarriers.m}
-\lstinputlisting[title={\texttt{oversample\_spectrum.m}}]{../../src/lib/tx/oversample_spectrum.m}
-\lstinputlisting[title={\texttt{ofdm\_modulate.m}}]{../../src/lib/tx/ofdm_modulate.m}
-\lstinputlisting[title={\texttt{add\_guard\_interval.m}}]{../../src/lib/tx/add_guard_interval.m}
-\lstinputlisting[title={\texttt{generate\_preamble.m}}]{../../src/lib/tx/generate_preamble.m}
-\lstinputlisting[title={\texttt{build\_frame.m}}]{../../src/lib/tx/build_frame.m}
-
-\subsection{Funkcje pomocnicze}
-\lstinputlisting[title={\texttt{generate\_pilots.m}}]{../../src/utils/generate_pilots.m}
-\lstinputlisting[title={\texttt{generate\_prbs.m}}]{../../src/utils/generate_prbs.m}
-\lstinputlisting[title={\texttt{spectrum\_shift.m}}]{../../src/utils/spectrum_shift.m}
-\lstinputlisting[title={\texttt{uint\_to\_bits.m}}]{../../src/utils/uint_to_bits.m}
+Kod źródłowy symulatora (nadajnik, kanał i odbiornik w wersji SISO)
+został dołączony do sprawozdania w postaci archiwum ZIP. Archiwum
+zawiera katalog \texttt{src} o strukturze opisanej w
+punkcie~\ref{sec:implementacja}. Symulację uruchamia się skryptem
+\texttt{src/main.m}; parametry symulacji, w tym wybór przesyłanego
+obrazu i parametry kanału, ustawia się w pliku
+\texttt{src/configuration.m}.
