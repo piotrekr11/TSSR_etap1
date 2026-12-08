@@ -16,6 +16,8 @@
 \usepackage{xcolor}
 \usepackage{amsmath}
 \usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{textcomp}
 
 % --- Uncomment depending on language choice ---
 \usepackage{polski}
@@ -55,7 +57,21 @@
     numberstyle=\tiny,
     stepnumber=1,
     breaklines=true,
-    frame=single
+    frame=single,
+    columns=fullflexible,
+    keepspaces=true,
+    showstringspaces=false,
+    % Non-ASCII characters used in the ASCII-art payloads (get_data.m)
+    literate={·}{{\textperiodcentered}}1 {¸}{{\c{ }}}1
+             {´}{{\textasciiacute}}1 {©}{{\textcopyright}}1
+             {ą}{{\k{a}}}1 {ę}{{\k{e}}}1 {ó}{{\'o}}1 {ś}{{\'s}}1
+             {ł}{{\l{}}}1 {ż}{{\.z}}1 {ź}{{\'z}}1 {ć}{{\'c}}1 {ń}{{\'n}}1
+}
+
+%---------------- Placeholder for figures ----------------
+% \placeholder{height}{text} - empty frame reserved for a figure
+\newcommand{\placeholder}[2]{%
+    \fbox{\parbox[c][#1][c]{0.9\textwidth}{\centering\itshape #2}}%
 }
 
 %---------------- Info ----------------

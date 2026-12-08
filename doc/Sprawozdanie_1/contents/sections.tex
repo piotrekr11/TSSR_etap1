@@ -1,70 +1,673 @@
 
 % contents/sections.tex
 
+% =========================================================================
 \section{Podział odpowiedzialności w zespole}
-% Skład zespołu oraz przypisanie odpowiedzialności za implementację
-% poszczególnych bloków systemu.
+\label{sec:podzial}
+% =========================================================================
 
+Celem projektu jest symulator systemu MIMO-OFDM zgodny z opisem
+zadania~\cite{zadanie}. W pierwszym etapie zaimplementowano nadajnik
+w wersji SISO. Symulator został podzielony na bloki funkcjonalne
+odpowiadające schematowi blokowemu systemu. Każdy blok jest zaimplementowany jako osobna funkcja
+w osobnym pliku, a za każdą funkcję odpowiada jedna osoba (jej nazwisko
+znajduje się w nagłówku pliku). Podział odpowiedzialności przedstawia
+tabela~\ref{tab:podzial}.
+
+\begin{table}[H]
+\centering
+\caption{Podział odpowiedzialności w zespole projektowym}
+\label{tab:podzial}
+\begin{tabularx}{\textwidth}{@{}l X@{}}
+\toprule
+\textbf{Osoba} & \textbf{Zakres odpowiedzialności} \\
+\midrule
+Adam Szajgin &
+Przygotowanie przesyłanej treści i jej konwersja do strumienia bitów
+(\texttt{get\_payload\_tx}, \texttt{get\_data}, \texttt{data\_to\_bits},
+\texttt{form\_payload}), scrambler (\texttt{scramble\_payload}),
+konfiguracja kanału transmisyjnego, synchronizacja w odbiorniku
+(wykrywanie początku ramki, estymacja i kompensacja przesunięcia
+częstotliwości), odtworzenie treści w odbiorniku (descrambler, konwersja
+bitów do obrazu). \\
+\midrule
+Kamil Niechaj &
+Nadajnik OFDM: dopełnienie strumienia bitów (\texttt{pad\_payload}),
+podział na grupy bitów i modulator QPSK (\texttt{split\_payload},
+\texttt{qam\_modulate}), piloty i siatka czas--częstotliwość
+(\texttt{generate\_pilots}, \texttt{map\_resource\_grid}), podnośne zerowe
+(\texttt{insert\_null\_subcarriers}), nadpróbkowanie
+(\texttt{oversample\_spectrum}), modulator OFDM (\texttt{ofdm\_modulate}),
+odstęp ochronny (\texttt{add\_guard\_interval}), preambuła
+synchronizacyjna (\texttt{generate\_preamble}), budowa ramki
+(\texttt{build\_frame}), funkcje pomocnicze (\texttt{generate\_prbs},
+\texttt{spectrum\_shift}). \\
+\midrule
+Piotr Rząca &
+Odbiornik OFDM: wycięcie symboli OFDM z ramki wraz z dokładną
+synchronizacją czasową (\texttt{extract\_ofdm\_symbols}), usunięcie
+odstępu ochronnego (\texttt{remove\_guard\_interval}), demodulator OFDM
+(\texttt{ofdm\_demodulate}), wybór podnośnych aktywnych
+(\texttt{extract\_subcarriers}), estymacja i interpolacja charakterystyki
+kanału (\texttt{estimate\_channel}, \texttt{interpolate\_channel}),
+korektor (\texttt{equalize\_symbols}), demodulator QPSK
+(\texttt{qam\_demodulate}). \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Plik konfiguracyjny (\texttt{configuration.m}) oraz skrypt główny
+(\texttt{main.m}) są wspólne -- każda osoba dopisuje w nich parametry
+i wywołania swoich bloków w wyraźnie oznaczonych miejscach.
+
+% =========================================================================
 \section{Opis przesyłanej treści}
-% Rodzaj przesyłanych danych.
-% Ograniczenia dotyczące przesyłanej treści.
-% Sposób konwersji danych do postaci strumienia bitów.
-% Sposób odtworzenia oryginalnej treści po stronie odbiornika.
+\label{sec:tresc}
+% =========================================================================
 
+\subsection{Rodzaj przesyłanych danych}
+
+W systemie przesyłane są obrazy w postaci \emph{ASCII-art}, czyli
+rysunki złożone ze znaków tekstowych. Obrazy są zapisane w funkcji
+\texttt{get\_data} jako tablice znaków (\texttt{char}), w których
+kolejne wiersze rysunku są zakończone znakiem nowej linii
+(\texttt{char(10)}). Wybór obrazu odbywa się parametrem
+\texttt{config.payload\_img}; dostępne obrazy zestawiono
+w tabeli~\ref{tab:obrazy}. Opcja \texttt{"random"} losuje jeden
+z mniejszych obrazów.
+
+\begin{table}[H]
+\centering
+\caption{Dostępne obrazy i wynikająca z nich wielkość ramki
+($M$ -- liczba wierszy, $N$ -- liczba kolumn)}
+\label{tab:obrazy}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+\textbf{Obraz} & $M$ & $N$ & \textbf{Znaki} & \textbf{Bity treści} &
+\textbf{Symbole OFDM} & \textbf{Bajty dopełnienia} \\
+\midrule
+\texttt{cat}    &  3 &  7 &   24 &   208 & 1 & 695 \\
+\texttt{rabbit} &  3 &  8 &   23 &   200 & 1 & 696 \\
+\texttt{owl}    &  4 &  6 &   28 &   240 & 1 & 691 \\
+\texttt{dog}    &  5 & 12 &   65 &   536 & 1 & 654 \\
+\texttt{fish}   &  6 & 18 &  114 &   928 & 1 & 605 \\
+\texttt{castle} & 24 & 52 & 1272 & 10192 & 2 & 168 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Liczba bitów treści obejmuje 16 bitów metadanych (rozmiary obrazu)
+oraz 8 bitów na każdy znak obrazu (łącznie ze znakami nowej linii).
+
+\subsection{Konwersja treści do strumienia bitów}
+
+Konwersja przebiega w następujących krokach (funkcja
+\texttt{get\_payload\_tx}):
+\begin{enumerate}
+  \item \textbf{Wybór obrazu i wyznaczenie jego rozmiaru}
+    (\texttt{get\_data}) -- obraz jest dzielony na wiersze, puste wiersze
+    są pomijane; $M$ to liczba wierszy, a $N$ długość najdłuższego
+    wiersza.
+  \item \textbf{Konwersja znaków na bajty i bity}
+    (\texttt{data\_to\_bits}) -- każdy znak jest zamieniany na wartość
+    \texttt{uint8} (kod znaku), a każdy bajt na 8 bitów, od bitu
+    najbardziej znaczącego (MSB) do najmniej znaczącego (LSB).
+    Rozmiary $M$ i $N$ są kodowane w ten sam sposób, na 8 bitach każdy.
+  \item \textbf{Złożenie ramki danych} (\texttt{form\_payload}) --
+    strumień bitów ma postać
+    \[
+      \underbrace{M}_{8\ \text{b}}\;
+      \underbrace{N}_{8\ \text{b}}\;
+      \underbrace{\text{znaki obrazu}}_{8 \cdot \text{liczba znaków}\ \text{b}}.
+    \]
+  \item \textbf{Dopełnienie} (\texttt{pad\_payload}) -- strumień jest
+    uzupełniany całymi bajtami zerowymi (\texttt{char(0)}) tak, aby
+    wypełnić całkowitą liczbę symboli OFDM. Jeden symbol OFDM przenosi
+    5768~bitów (721~bajtów), dlatego obraz \texttt{cat} zajmuje jeden
+    symbol, a obraz \texttt{castle} -- dwa (tabela~\ref{tab:obrazy}).
+  \item \textbf{Scrambling} (\texttt{scramble\_payload}) -- cały
+    strumień, łącznie z dopełnieniem, jest poddawany scramblingowi
+    (opis w punkcie~\ref{sec:opis_blokow}). Dzięki temu długie ciągi
+    zer z dopełnienia nie są przesyłane wprost.
+\end{enumerate}
+
+\subsection{Odtworzenie treści w odbiorniku}
+
+Odbiornik wykonuje operacje odwrotne: descrambling z tym samym stanem
+początkowym rejestru, odczyt 16 bitów metadanych ($M$ i $N$), zamianę
+kolejnych grup 8 bitów na znaki i wyświetlenie obrazu w konsoli.
+Bajty dopełnienia (\texttt{char(0)}) znajdują się na końcu strumienia
+i mogą zostać usunięte, ponieważ znak o kodzie 0 nie występuje
+w obrazach ASCII-art.
+
+\subsection{Ograniczenia przesyłanej treści}
+
+\begin{itemize}
+  \item Każdy znak jest kodowany na jednym bajcie, więc obraz może
+    zawierać tylko znaki o kodach 0--255 (ASCII i rozszerzenie
+    Latin-1, np. znaki \textcopyright{} i \textperiodcentered{} użyte
+    w obrazie \texttt{fish}). Znaki o kodach większych niż 255
+    zostałyby obcięte przez konwersję \texttt{uint8}.
+  \item Rozmiary obrazu są kodowane na 8 bitach, więc
+    $M \le 255$ i $N \le 255$.
+  \item Obraz nie może zawierać znaku o kodzie 0, ponieważ jest on
+    używany jako bajt dopełnienia.
+\end{itemize}
+
+% =========================================================================
 \section{Parametry systemu OFDM}
+\label{sec:parametry}
+% =========================================================================
+
+Zestawienie parametrów nadawanego sygnału zawiera
+tabela~\ref{tab:parametry}, a ich wyprowadzenie opisano w kolejnych
+podpunktach.
+
+\begin{table}[H]
+\centering
+\caption{Parametry nadawanego sygnału}
+\label{tab:parametry}
+\begin{tabular}{@{}lr@{}}
+\toprule
+\textbf{Parametr} & \textbf{Wartość} \\
+\midrule
+Okres elementarny $T$ & $2000/4096\ \mu\text{s} \approx 488{,}28$ ns \\
+Współczynnik nadpróbkowania (nadajnik i odbiornik) & 4 \\
+Okres próbkowania po nadpróbkowaniu $T_s = T/4$ & $\approx 122{,}07$ ns \\
+Częstotliwość próbkowania $f_s = 1/T_s$ & 8{,}192 MHz \\
+Rozmiar transformaty $N_{\mathrm{FFT}}$ & 4096 \\
+Rozmiar IFFT po nadpróbkowaniu $L$ & 16384 \\
+Czas trwania części użytecznej symbolu $T_u$ & 2 ms (4096 $T$, 16384 próbek) \\
+Czas trwania odstępu ochronnego $T_g$ & 250 $\mu$s (512 $T$, 2048 próbek) \\
+Całkowity czas trwania symbolu OFDM $T_{\mathrm{sym}}$ & 2{,}25 ms (18432 próbek) \\
+Odstęp między podnośnymi $\Delta f$ & 500 Hz \\
+Podnośne zerowe & 400 (lewa strona) + 399 (prawa strona) = 799 \\
+Podnośne aktywne & 3297 (2884 danych + 413 pilotów) \\
+Efektywna szerokość pasma $B$ & $\approx 1{,}65$ MHz \\
+Modulacja danych & QPSK (mapowanie Graya) \\
+Modulacja pilotów & BPSK, amplituda $4/3$ \\
+Rozmieszczenie pilotów & co 8. podnośna aktywna, w każdym symbolu \\
+Liczba bitów danych w symbolu OFDM & 5768 \\
+\bottomrule
+\end{tabular}
+\end{table}
 
 \subsection{Parametry podstawowe}
-% Okres elementarny.
-% Współczynnik nadpróbkowania w nadajniku i odbiorniku.
-% Rozmiar transformaty FFT/IFFT.
+
+\paragraph{Okres elementarny.} Okres elementarny, rozmiar transformaty
+i długość odstępu ochronnego zostały uzgodnione z
+prowadzącym~\cite{zadanie}. Okres elementarny wynosi
+\[
+  T = \frac{2000}{4096}\ \mu\text{s} \approx 488{,}28\ \text{ns},
+\]
+co odpowiada częstotliwości $1/T = 2{,}048$ MHz.
+
+\paragraph{Współczynnik nadpróbkowania.} Sygnał w nadajniku i odbiorniku
+jest nadpróbkowany 4-krotnie (parametr
+\texttt{config.oversampling\_factor}), co spełnia wymaganie nadpróbkowania co najmniej 4-krotnego. Okres
+próbkowania sygnału wynosi
+\[
+  T_s = \frac{T}{4} \approx 122{,}07\ \text{ns}, \qquad
+  f_s = \frac{1}{T_s} = 8{,}192\ \text{MHz}.
+\]
+
+\paragraph{Rozmiar transformaty.} Nominalny rozmiar transformaty
+(liczba podnośnych) wynosi $N_{\mathrm{FFT}} = 4096$. Nadpróbkowanie jest
+realizowane w dziedzinie częstotliwości przez dopełnienie widma
+zerami~\cite{wyklad}, dlatego transformata IFFT jest liczona na
+$L = 4 \cdot N_{\mathrm{FFT}} = 16384$ punktach.
 
 \subsection{Parametry symbolu OFDM}
-% Czas trwania użytecznej części symbolu OFDM.
-% Czas trwania odstępu ochronnego (CP).
-% Całkowity czas trwania symbolu OFDM.
-% Odstęp pomiędzy podnośnymi.
+
+\paragraph{Część użyteczna symbolu.}
+\[
+  T_u = N_{\mathrm{FFT}} \cdot T = 4096 \cdot \frac{2000}{4096}\ \mu\text{s}
+      = 2\ \text{ms},
+\]
+co odpowiada $L = 16384$ próbkom sygnału nadpróbkowanego.
+
+\paragraph{Odstęp ochronny.} Odstęp ochronny (prefiks cykliczny) ma
+długość $1/8$ części użytecznej:
+\[
+  T_g = \frac{T_u}{8} = 250\ \mu\text{s} = 512\,T,
+\]
+czyli $L/8 = 2048$ próbek.
+
+\paragraph{Całkowity czas trwania symbolu.}
+\[
+  T_{\mathrm{sym}} = T_u + T_g = 2{,}25\ \text{ms},
+\]
+czyli $16384 + 2048 = 18432$ próbek.
+
+\paragraph{Odstęp między podnośnymi.}
+\[
+  \Delta f = \frac{1}{T_u} = \frac{1}{N_{\mathrm{FFT}} \cdot T} = 500\ \text{Hz}.
+\]
+Wynika z tego, że przesunięcie częstotliwości, które odbiornik ma
+wykrywać i kompensować, ma wartość bezwzględną mniejszą niż
+$\Delta f/2 = 250$ Hz.
 
 \subsection{Podnośne i szerokość pasma}
-% Liczba i rozmieszczenie podnośnych zerowych.
-% Liczba aktywnych podnośnych.
-% Efektywna szerokość pasma przesyłanego sygnału.
+
+Podnośne numerujemy indeksem $k = -2048, \ldots, 2047$ względem
+środka pasma ($k = 0$ -- składowa stała). Podnośne zerowe tworzą
+częstotliwościowe odstępy ochronne na obu krańcach pasma:
+\begin{itemize}
+  \item 400 podnośnych zerowych po lewej stronie: $k = -2048, \ldots, -1649$,
+  \item 399 podnośnych zerowych po prawej stronie: $k = 1649, \ldots, 2047$,
+  \item 3297 podnośnych aktywnych: $k = -1648, \ldots, 1648$ (symetrycznie
+    wokół środka pasma, łącznie z podnośną $k = 0$).
+\end{itemize}
+Po nadpróbkowaniu po obu stronach widma dochodzi dodatkowo po
+$(L - N_{\mathrm{FFT}})/2 = 6144$ zerowych prążków, które odpowiadają pasmu
+poza sygnałem przy częstotliwości próbkowania $f_s$.
+
+Efektywna szerokość pasma przesyłanego sygnału wynosi
+\[
+  B = N_{\mathrm{akt}} \cdot \Delta f = 3297 \cdot 500\ \text{Hz}
+    \approx 1{,}65\ \text{MHz},
+\]
+co stanowi około $80\%$ pasma $N_{\mathrm{FFT}}\,\Delta f = 2{,}048$ MHz.
 
 \subsection{Modulacja i rozmieszczenie pilotów}
-% Rodzaj modulacji podnośnych przenoszących dane.
-% Rodzaj modulacji pilotów.
-% Rozkład pilotów w czasie i częstotliwości.
-% Wstępny schemat SISO lub docelowy schemat MIMO.
 
+\paragraph{Modulacja danych.} Podnośne przenoszące dane są modulowane
+QPSK z mapowaniem Graya. Para bitów $[b_1\, b_0]$ wybiera punkt
+konstelacji zgodnie z tabelą~\ref{tab:qpsk}: bit $b_1$ decyduje
+o znaku składowej synfazowej, a bit $b_0$ o znaku składowej
+kwadraturowej. Konstelacja jest znormalizowana do średniej mocy
+równej 1.
+
+\begin{table}[H]
+\centering
+\caption{Mapowanie bitów na symbole QPSK}
+\label{tab:qpsk}
+\begin{tabular}{@{}cc@{}}
+\toprule
+$[b_1\, b_0]$ & \textbf{Symbol} \\
+\midrule
+00 & $(+1 + j)/\sqrt{2}$ \\
+01 & $(+1 - j)/\sqrt{2}$ \\
+10 & $(-1 + j)/\sqrt{2}$ \\
+11 & $(-1 - j)/\sqrt{2}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Modulacja pilotów.} Piloty są modulowane BPSK z amplitudą
+podniesioną do $4/3$ (wzmocnienie ok. 2{,}5 dB względem danych).
+Znaki pilotów pochodzą z sekwencji pseudolosowej generowanej rejestrem
+LFSR o wielomianie $x^7 + x^4 + 1$ (stan początkowy
+\texttt{[1 0 1 0 1 1 1]}): bit 0 daje wartość $+4/3$, a bit 1 wartość
+$-4/3$. Wartości pilotów zależą tylko od numeru podnośnej, więc są
+jednakowe w każdym symbolu OFDM i znane odbiornikowi.
+
+\paragraph{Rozkład pilotów.} Zastosowano rozkład grzebieniowy (ang.
+\emph{comb-type}): pilot znajduje się na co 8. podnośnej aktywnej,
+w każdym symbolu OFDM na tych samych pozycjach. Pierwszy i ostatni
+pilot leżą na skrajnych podnośnych aktywnych ($k = -1648$ i $k = 1648$),
+czyli na pozycjach
+\[
+  k_p = -1648 + 8p, \qquad p = 0, 1, \ldots, 412.
+\]
+Daje to 413 pilotów i 2884 podnośne danych w każdym symbolu (narzut
+pilotów ok. $12{,}5\%$). Charakterystykę kanału na podnośnych danych
+odbiornik wyznacza przez interpolację między sąsiednimi pilotami,
+więc rozkład pilotów wymaga interpolacji, zgodnie z założeniami projektu.
+Umieszczenie pilotów na skrajnych podnośnych sprawia, że nie jest
+potrzebna ekstrapolacja na krańcach pasma. Przy rozstawie pilotów
+$8\,\Delta f = 4$ kHz rozrzut opóźnień kanału możliwy do odtworzenia
+wynosi teoretycznie $1/(8\,\Delta f) = 250\ \mu\text{s}$, czyli tyle,
+ile wynosi odstęp ochronny.
+
+Strukturę siatki czas--częstotliwość przedstawia
+rysunek~\ref{fig:siatka}.
+
+\begin{figure}[H]
+\centering
+\placeholder{7cm}{Miejsce na rysunek: siatka czas--częstotliwość
+(podnośne zerowe, piloty, dane, preambuła)}
+\caption{Struktura ramki w postaci siatki czas--częstotliwość (wersja SISO)}
+\label{fig:siatka}
+\end{figure}
+
+\paragraph{Wersja SISO i docelowa wersja MIMO.} Przedstawiony rozkład
+pilotów i schemat modulacji dotyczy wstępnej wersji SISO (jedna antena
+nadawcza i jedna odbiorcza). Docelowa wersja MIMO 2x2 z multipleksacją
+przestrzenną zostanie opisana w sprawozdaniu nr 2.
+
+\paragraph{Struktura ramki.} Ramka składa się z preambuły
+synchronizacyjnej oraz $N_s$ symboli OFDM z danymi:
+\[
+  \text{ramka} = [\,\underbrace{T_g\ \ A\ \ A}_{\text{preambuła}}\ \
+  \underbrace{T_g\ \ S_1}_{\text{symbol 1}}\ \ \ldots\ \
+  \underbrace{T_g\ \ S_{N_s}}_{\text{symbol } N_s}\,].
+\]
+Preambuła to blok $A$ o długości części użytecznej symbolu, powtórzony
+dwukrotnie i poprzedzony odstępem ochronnym (34816 próbek,
+ok. 4{,}25 ms). Blok $A$ ma wartości BPSK $\pm 1$ na wszystkich
+3297 podnośnych aktywnych (sekwencja z tego samego rejestru LFSR, stan
+początkowy \texttt{[1 1 0 0 1 0 1]}). Dwa identyczne bloki odległe
+o $L$ próbek pozwalają odbiornikowi wykryć początek ramki
+i oszacować przesunięcie częstotliwości. Dla obrazu \texttt{cat} ramka
+ma długość $34816 + 18432 = 53248$ próbek (6{,}5 ms).
+
+% =========================================================================
 \section{Schemat blokowy nadajnika OFDM}
+\label{sec:schemat}
+% =========================================================================
 
 \subsection{Schemat blokowy}
-% Schemat graficzny nadajnika OFDM w wersji SISO.
+
+Schemat blokowy nadajnika OFDM w wersji SISO przedstawia
+rysunek~\ref{fig:schemat_tx}. Każdy blok schematu odpowiada jednej
+funkcji w programie (nazwy funkcji podano w opisie bloków).
+
+\begin{figure}[H]
+\centering
+\placeholder{9cm}{Miejsce na schemat blokowy nadajnika OFDM (SISO)}
+\caption{Schemat blokowy nadajnika OFDM w wersji SISO}
+\label{fig:schemat_tx}
+\end{figure}
 
 \subsection{Opis bloków nadajnika}
-% Konwersja danych wejściowych na strumień bitów.
-% Scrambler.
-% Mapowanie bitów na symbole modulacji.
-% Mapowanie symboli na podnośne.
-% Wstawianie pilotów i podnośnych zerowych.
-% Transformacja IFFT.
-% Dodanie przedrostka cyklicznego (CP).
-% Nadpróbkowanie sygnału.
-% Sygnał wyjściowy nadajnika.
+\label{sec:opis_blokow}
 
+Bloki opisano w kolejności przetwarzania sygnału.
+
+\paragraph{1. Konwersja danych wejściowych na strumień bitów}
+(\texttt{get\_data}, \texttt{data\_to\_bits}, \texttt{form\_payload}).
+Wybrany obraz ASCII-art jest zamieniany na ciąg bajtów (kody znaków),
+a każdy bajt na 8 bitów (od MSB). Na początku strumienia dopisywane są
+rozmiary obrazu $M$ i $N$ (po 8 bitów). Szczegóły opisano
+w rozdziale~\ref{sec:tresc}.
+
+\paragraph{2. Dopełnienie} (\texttt{pad\_payload}). Do strumienia
+dopisywane są bajty zerowe tak, aby jego długość była wielokrotnością
+liczby bitów przenoszonych przez jeden symbol OFDM:
+\[
+  N_s = \left\lceil \frac{N_{\mathrm{bit}}}{5768} \right\rceil, \qquad
+  N_{\mathrm{pad}} = \frac{5768\,N_s - N_{\mathrm{bit}}}{8}\ \text{bajtów},
+\]
+gdzie $N_{\mathrm{bit}}$ to liczba bitów treści, a $N_s$ liczba symboli OFDM
+z danymi.
+
+\paragraph{3. Scrambler} (\texttt{scramble\_payload}). Scrambler
+addytywny z 7-bitowym rejestrem LFSR o wielomianie $x^7 + x^4 + 1$
+i stanie początkowym \texttt{[1 1 1 1 1 1 1]}. Dla rejestru
+$[r_1, \ldots, r_7]$ w każdym kroku:
+\[
+  c_n = b_n \oplus r_7, \qquad
+  f = r_7 \oplus r_4, \qquad
+  [r_1, \ldots, r_7] \leftarrow [f, r_1, \ldots, r_6],
+\]
+gdzie $b_n$ to bit wejściowy, a $c_n$ bit wyjściowy. Sekwencja
+scramblująca ma okres 127 bitów. Scrambler usuwa długie ciągi
+jednakowych bitów (np. z dopełnienia), dzięki czemu symbole QPSK są
+rozłożone równomiernie. Descrambler w odbiorniku działa identycznie,
+z tym samym stanem początkowym.
+
+\paragraph{4. Podział na grupy bitów} (\texttt{split\_payload}).
+Strumień bitów jest dzielony na pary $[b_1\, b_0]$ w kolejności
+nadawania -- jedna para na jeden symbol QPSK.
+
+\paragraph{5. Mapowanie bitów na symbole modulacji}
+(\texttt{qam\_modulate}). Każda para bitów jest zamieniana na indeks
+$i = 2 b_1 + b_0 + 1$ punktu konstelacji QPSK
+(tabela~\ref{tab:qpsk}).
+
+\paragraph{6. Mapowanie symboli i pilotów na podnośne}
+(\texttt{generate\_pilots}, \texttt{map\_resource\_grid}).
+Tworzona jest siatka czas--częstotliwość o wymiarach
+$3297 \times N_s$ (podnośne aktywne $\times$ symbole OFDM). Na pozycje
+pilotów (co 8. podnośna) wstawiane są wartości pilotów BPSK, a na
+pozostałe 2884 pozycje -- kolejne symbole QPSK, kolumna po kolumnie
+(symbol po symbolu), w kolejności rosnącej częstotliwości.
+
+\paragraph{7. Wstawienie podnośnych zerowych}
+(\texttt{insert\_null\_subcarriers}). Każda kolumna siatki jest
+uzupełniana 400 zerami od strony niskich częstotliwości i 399 zerami
+od strony wysokich częstotliwości, co daje widmo o $N_{\mathrm{FFT}} = 4096$
+prążkach.
+
+\paragraph{8. Nadpróbkowanie} (\texttt{oversample\_spectrum}).
+Nadpróbkowanie jest realizowane w dziedzinie częstotliwości, przed
+transformatą IFFT: widmo jest dopełniane po obu stronach
+$(L - N_{\mathrm{FFT}})/2 = 6144$ zerami do długości $L = 16384$. Po transformacie
+IFFT daje to sygnał w dziedzinie czasu próbkowany 4 razy częściej,
+bez dodatkowej filtracji.
+
+\paragraph{9. Transformacja IFFT} (\texttt{ofdm\_modulate}).
+Przed transformatą połówki widma są zamieniane miejscami
+(\texttt{spectrum\_shift}, odpowiednik \texttt{ifftshift}), tak aby
+środek pasma trafił na indeks 0. Następnie liczona jest IFFT każdej
+kolumny:
+\[
+  x[n] = \frac{1}{L} \sum_{k=0}^{L-1} X[k]\, e^{\,j 2\pi k n / L},
+  \qquad n = 0, \ldots, L-1,
+\]
+gdzie $X[k]$ to przesunięte widmo jednego symbolu OFDM.
+
+\paragraph{10. Dodanie przedrostka cyklicznego}
+(\texttt{add\_guard\_interval}). Ostatnie $L/8 = 2048$ próbek części
+użytecznej każdego symbolu jest kopiowane na jego początek:
+\[
+  x_{\mathrm{CP}}[n] = x[(n - 2048) \bmod L], \qquad n = 0, \ldots, 18431.
+\]
+Przedrostek cykliczny chroni przed interferencją międzysymbolową, gdy
+rozrzut opóźnień kanału jest mniejszy niż $T_g = 250\ \mu$s.
+
+\paragraph{11. Preambuła synchronizacyjna} (\texttt{generate\_preamble}).
+Blok $A$ powstaje w ten sam sposób co symbol z danymi (podnośne zerowe,
+nadpróbkowanie, IFFT), ale wszystkie podnośne aktywne mają wartości
+BPSK $\pm 1$ z sekwencji pseudolosowej. Preambuła ma postać
+$[\,T_g\ A\ A\,]$.
+
+\paragraph{12. Sygnał wyjściowy nadajnika} (\texttt{build\_frame}).
+Preambuła i kolejne symbole OFDM z przedrostkami cyklicznymi są
+łączone w jeden wektor kolumnowy próbek zespolonych (sygnał w paśmie
+podstawowym, próbkowany z częstotliwością $f_s = 8{,}192$ MHz). Ten
+wektor jest wejściem funkcji kanału: \texttt{ofdm\_wbchannel},
+\texttt{ofdm\_addnoise} i~\texttt{ofdm\_addfreqshift}.
+
+Przebieg czasowy i widmo sygnału wyjściowego nadajnika przedstawia
+rysunek~\ref{fig:sygnal_tx}.
+
+\begin{figure}[H]
+\centering
+\placeholder{6cm}{Miejsce na wykres: przebieg czasowy i widmo sygnału
+wyjściowego nadajnika}
+\caption{Sygnał wyjściowy nadajnika: przebieg czasowy (moduł) i widmo}
+\label{fig:sygnal_tx}
+\end{figure}
+
+% =========================================================================
 \section{Implementacja nadajnika OFDM w środowisku MATLAB}
+\label{sec:implementacja}
+% =========================================================================
 
 \subsection{Struktura programu}
-% Opis organizacji kodu i podziału na funkcje.
+
+Kod źródłowy znajduje się w katalogu \texttt{src}:
+\begin{itemize}
+  \item \texttt{main.m} -- skrypt główny: wczytuje konfigurację,
+    dodaje ścieżki do bibliotek i wywołuje kolejne bloki nadajnika,
+    kanału i odbiornika,
+  \item \texttt{configuration.m} -- wszystkie parametry symulacji
+    w strukturze \texttt{config}, podzielone na sekcje (parametry
+    OFDM, treść, nadajnik, preambuła, kanał, odbiornik),
+  \item \texttt{lib/tx} -- funkcje nadajnika,
+  \item \texttt{lib/rx} -- funkcje odbiornika,
+  \item \texttt{lib/channel} -- dostarczone funkcje kanału
+    (\texttt{ofdm\_wbchannel}, \texttt{ofdm\_addnoise},
+    \texttt{ofdm\_addfreqshift}),
+  \item \texttt{utils} -- funkcje pomocnicze wspólne dla nadajnika
+    i odbiornika (generator PRBS, generator pilotów, zamiana
+    połówek widma, konwersja bajtów na bity),
+  \item \texttt{others} -- skrypty testowe (np. \texttt{test\_tx.m},
+    sprawdzający nadajnik w pętli zwrotnej bez kanału).
+\end{itemize}
+
+Bloki przekazują sobie dane w ustalonym formacie: strumienie bitów
+i symboli to wektory wierszowe, a symbole OFDM są przechowywane
+w kolumnach macierzy (jedna kolumna -- jeden symbol). Wszystkie
+parametry są przekazywane przez strukturę \texttt{config}.
+
+Każda funkcja zawiera nagłówek z nazwą funkcji, autorem, datami
+utworzenia i modyfikacji, opisem działania oraz opisem wejść
+i wyjść. Funkcje sprawdzają poprawność danych wejściowych (liczbę
+argumentów, wymiary, zakres wartości) i wyjściowych oraz wypisują
+komunikaty o rozpoczęciu i zakończeniu działania i o istotnych
+operacjach.
 
 \subsection{Opis zaimplementowanych funkcji}
-% Nazwa każdej funkcji, dane wejściowe i wyjściowe
-% oraz krótki opis jej działania.
+
+Funkcje nadajnika zestawiono w tabeli~\ref{tab:funkcje}
+($N_s$ -- liczba symboli OFDM z danymi).
+
+{\small
+\begin{longtable}{@{}p{3.9cm} p{1.1cm} p{4.6cm} p{5.6cm}@{}}
+\caption{Funkcje nadajnika}\label{tab:funkcje}\\
+\toprule
+\textbf{Funkcja} & \textbf{Autor} & \textbf{Wejście / wyjście} &
+\textbf{Opis} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Funkcja} & \textbf{Autor} & \textbf{Wejście / wyjście} &
+\textbf{Opis} \\
+\midrule
+\endhead
+\texttt{get\_payload\_tx} & Adam &
+we: \texttt{config}; wy: \texttt{payload} (bity po scramblingu),
+\texttt{config} &
+Wywołuje kolejno bloki przygotowania treści, dopełnienie i scrambler. \\
+\texttt{get\_data} & Adam &
+we: \texttt{config}; wy: struktura z obrazem i rozmiarami $M$, $N$ &
+Wybiera obraz ASCII-art i wyznacza jego rozmiar. \\
+\texttt{data\_to\_bits} & Adam &
+we/wy: struktura \texttt{data} uzupełniona o bity obrazu i rozmiarów &
+Zamienia znaki obrazu i rozmiary na bity (8 bitów, od MSB). \\
+\texttt{form\_payload} & Adam &
+we: \texttt{data}; wy: \texttt{payload.bits} ($1 \times N_{\mathrm{bit}}$) &
+Łączy metadane i bity obrazu w jeden strumień. \\
+\texttt{pad\_payload} & Kamil &
+we: \texttt{config}, \texttt{payload}; wy: \texttt{payload}
+($1 \times 5768\,N_s$ bitów) &
+Dopełnia strumień bajtami zerowymi do pełnych symboli OFDM. \\
+\texttt{scramble\_payload} & Adam &
+we: \texttt{config}, bity; wy: bity po scramblingu, stan rejestru &
+Scrambler LFSR $x^7 + x^4 + 1$. \\
+\texttt{split\_payload} & Kamil &
+we: \texttt{config}, bity ($1 \times 5768\,N_s$); wy: macierz
+$2884\,N_s \times 2$ &
+Dzieli strumień na pary bitów. \\
+\texttt{qam\_modulate} & Kamil &
+we: \texttt{config}, pary bitów; wy: symbole ($1 \times 2884\,N_s$) &
+Mapowanie QPSK z kodem Graya. \\
+\texttt{generate\_pilots} & Kamil &
+we: \texttt{config}; wy: piloty ($1 \times 413$) &
+Wartości pilotów BPSK $\pm 4/3$ z sekwencji PRBS (wspólne dla TX i RX). \\
+\texttt{map\_resource\_grid} & Kamil &
+we: \texttt{config}, symbole, piloty; wy: siatka $3297 \times N_s$ &
+Rozmieszcza dane i piloty na podnośnych aktywnych. \\
+\texttt{insert\_null\_} \texttt{subcarriers} & Kamil &
+we: \texttt{config}, siatka; wy: widmo $4096 \times N_s$ &
+Dodaje 400 + 399 podnośnych zerowych na krańcach pasma. \\
+\texttt{oversample\_spectrum} & Kamil &
+we: \texttt{config}, widmo; wy: widmo $16384 \times N_s$ &
+Nadpróbkowanie przez dopełnienie widma zerami. \\
+\texttt{ofdm\_modulate} & Kamil &
+we: \texttt{config}, widmo; wy: próbki $16384 \times N_s$ &
+Zamiana połówek widma i IFFT każdej kolumny. \\
+\texttt{add\_guard\_interval} & Kamil &
+we: \texttt{config}, próbki; wy: $18432 \times N_s$ &
+Dodaje przedrostek cykliczny (2048 próbek). \\
+\texttt{generate\_preamble} & Kamil &
+we: \texttt{config}; wy: preambuła ($34816 \times 1$) &
+Tworzy preambułę $[\,T_g\ A\ A\,]$. \\
+\texttt{build\_frame} & Kamil &
+we: \texttt{config}, preambuła, symbole; wy: sygnał
+($(34816 + 18432\,N_s) \times 1$) &
+Łączy preambułę i symbole w ramkę (wektor kolumnowy). \\
+\texttt{generate\_prbs} & Kamil &
+we: stan rejestru, liczba bitów; wy: sekwencja bitów, nowy stan &
+Generator PRBS (LFSR $x^7 + x^4 + 1$) dla pilotów i preambuły. \\
+\texttt{spectrum\_shift} & Kamil &
+we: wektor lub macierz; wy: dane z zamienionymi połówkami &
+Zamiennik funkcji \texttt{fftshift}/\texttt{ifftshift}. \\
+\texttt{uint\_to\_bits} & \textbf{??} &
+we: wartości \texttt{uint8}; wy: bity ($1 \times 8n$) &
+Zamiana bajtów na bity (od MSB). \\
+\bottomrule
+\end{longtable}
+}
 
 \subsection{Ograniczenia implementacyjne}
-% Opis wykorzystanych funkcji MATLAB i zgodności
-% implementacji z wymaganiami projektu.
 
+Zgodnie z wymaganiami projektu symulator nie korzysta ze specjalistycznych
+funkcji przetwarzania sygnałów ani komunikacji. W nadajniku
+wykorzystano wyłącznie:
+\begin{itemize}
+  \item \texttt{ifft} -- modulator OFDM,
+  \item funkcje konwersji typów: \texttt{uint8}, \texttt{char},
+    \texttt{bitget},
+  \item funkcje do odczytu i zmiany wymiarów oraz rezerwacji pamięci:
+    \texttt{reshape}, \texttt{size}, \texttt{length}, \texttt{numel},
+    \texttt{zeros}, \texttt{ones},
+  \item działania matematyczne i logiczne: \texttt{xor}, \texttt{mod},
+    \texttt{ceil}, \texttt{sqrt}, operacje macierzowe.
+\end{itemize}
+Funkcje spoza tej listy zostały zaimplementowane samodzielnie:
+\begin{itemize}
+  \item modulator QPSK -- indeksowanie tablicy konstelacji zamiast
+    funkcji \texttt{qammod},
+  \item zamiana połówek widma -- funkcja \texttt{spectrum\_shift}
+    zamiast \texttt{fftshift}/\texttt{ifftshift},
+  \item generator sekwencji pseudolosowej i scrambler -- rejestr LFSR
+    zaimplementowany w pętli,
+  \item powielanie wektorów -- iloczyn z wektorem jedynek zamiast
+    funkcji \texttt{repmat}.
+\end{itemize}
+W funkcji \texttt{get\_data} rozmiar obrazu jest wyznaczany za pomocą
+funkcji obsługi tekstu (\texttt{splitlines}, \texttt{string},
+\texttt{strlength}). Dotyczą one wyłącznie przygotowania treści,
+a nie przetwarzania sygnału.
 
+Nadajnik został sprawdzony skryptem \texttt{others/test\_tx.m}: sygnał
+jest demodulowany w pętli zwrotnej (bez kanału), a odtworzona siatka
+czas--częstotliwość różni się od nadanej o mniej niż $10^{-14}$.
+Wszystkie obrazy z tabeli~\ref{tab:obrazy} są odtwarzane bezbłędnie.
+
+% =========================================================================
 \section{Załączniki}
-% Kod źródłowy nadajnika OFDM w wersji SISO.
-% Ewentualne dodatkowe wykresy i zestawienia.
+\label{sec:zalaczniki}
+% =========================================================================
+
+W załączniku zamieszczono kod źródłowy nadajnika OFDM w wersji SISO.
+
+\subsection{Plik konfiguracyjny}
+\lstinputlisting[title={\texttt{configuration.m}}]{../../src/configuration.m}
+
+\subsection{Funkcje nadajnika}
+\lstinputlisting[title={\texttt{get\_payload\_tx.m}}]{../../src/lib/tx/get_payload_tx.m}
+\lstinputlisting[title={\texttt{get\_data.m}}]{../../src/lib/tx/get_data.m}
+\lstinputlisting[title={\texttt{data\_to\_bits.m}}]{../../src/lib/tx/data_to_bits.m}
+\lstinputlisting[title={\texttt{form\_payload.m}}]{../../src/lib/tx/form_payload.m}
+\lstinputlisting[title={\texttt{pad\_payload.m}}]{../../src/lib/tx/pad_payload.m}
+\lstinputlisting[title={\texttt{scramble\_payload.m}}]{../../src/lib/tx/scramble_payload.m}
+\lstinputlisting[title={\texttt{split\_payload.m}}]{../../src/lib/tx/split_payload.m}
+\lstinputlisting[title={\texttt{qam\_modulate.m}}]{../../src/lib/tx/qam_modulate.m}
+\lstinputlisting[title={\texttt{map\_resource\_grid.m}}]{../../src/lib/tx/map_resource_grid.m}
+\lstinputlisting[title={\texttt{insert\_null\_subcarriers.m}}]{../../src/lib/tx/insert_null_subcarriers.m}
+\lstinputlisting[title={\texttt{oversample\_spectrum.m}}]{../../src/lib/tx/oversample_spectrum.m}
+\lstinputlisting[title={\texttt{ofdm\_modulate.m}}]{../../src/lib/tx/ofdm_modulate.m}
+\lstinputlisting[title={\texttt{add\_guard\_interval.m}}]{../../src/lib/tx/add_guard_interval.m}
+\lstinputlisting[title={\texttt{generate\_preamble.m}}]{../../src/lib/tx/generate_preamble.m}
+\lstinputlisting[title={\texttt{build\_frame.m}}]{../../src/lib/tx/build_frame.m}
+
+\subsection{Funkcje pomocnicze}
+\lstinputlisting[title={\texttt{generate\_pilots.m}}]{../../src/utils/generate_pilots.m}
+\lstinputlisting[title={\texttt{generate\_prbs.m}}]{../../src/utils/generate_prbs.m}
+\lstinputlisting[title={\texttt{spectrum\_shift.m}}]{../../src/utils/spectrum_shift.m}
+\lstinputlisting[title={\texttt{uint\_to\_bits.m}}]{../../src/utils/uint_to_bits.m}
